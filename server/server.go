@@ -1,62 +1,83 @@
 package main
 
 import (
-	"crypto/md5"
 	"file-transfer/messages"
 	"file-transfer/util"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"os"
+	"syscall"
 )
 
 func handleStorage(msgHandler *messages.MessageHandler, request *messages.StorageRequest) {
-	log.Println("Attempting to store", request.FileName)
-	file, err := os.OpenFile(request.FileName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
+	log.Println("Starting to store:", request.FileName)
+	dir, err := os.Getwd()
 	if err != nil {
 		msgHandler.SendResponse(false, err.Error())
-		msgHandler.Close()
 		return
 	}
 
-	msgHandler.SendResponse(true, "Ready for data")
-	md5 := md5.New()
-	w := io.MultiWriter(file, md5)
-	io.CopyN(w, msgHandler, int64(request.Size)) /* Write and checksum as we go */
-	file.Close()
+	var check syscall.Statfs_t
+	if err := syscall.Statfs(dir, &check); err != nil {
+		msgHandler.SendResponse(false, err.Error())
+		return
+	}
 
-	serverCheck := md5.Sum(nil)
+	space := uint64(check.Bsize) * check.Bavail
+	if request.Size > space {
+		msgHandler.SendResponse(false, "Not enough space available on disk")
+		return
+	}
+	log.Println("Enough space available on disk")
 
-	clientCheckMsg, _ := msgHandler.Receive()
-	clientCheck := clientCheckMsg.GetChecksum().Checksum
+	file, err := os.OpenFile(request.FileName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0666)
+	if err != nil {
+		msgHandler.SendResponse(false, err.Error())
+		return
+	}
+	defer file.Close()
 
-	if util.VerifyChecksum(serverCheck, clientCheck) {
+	if err := msgHandler.SendResponse(true, "Send data"); err != nil {
+		msgHandler.SendResponse(false, err.Error())
+		return
+	}
+
+	checksum := util.GetCheckSumWithReceive(msgHandler, file, request.Size)
+
+	clientCheck, _ := msgHandler.Receive()
+	clientChecksum := clientCheck.GetChecksum().Checksum
+	if clientChecksum == nil {
+		return
+	}
+
+	if util.VerifyChecksum(checksum, clientChecksum) {
 		log.Println("Successfully stored file.")
 	} else {
-		log.Println("FAILED to store file. Invalid checksum.")
+		log.Println("Failed to store file. Invalid checksum.")
+		os.Remove(request.FileName)
 	}
 }
 
 func handleRetrieval(msgHandler *messages.MessageHandler, request *messages.RetrievalRequest) {
 	log.Println("Attempting to retrieve", request.FileName)
-
-	// Get file size and make sure it exists
 	info, err := os.Stat(request.FileName)
 	if err != nil {
+		msgHandler.SendRetrievalResponse(false, err.Error(), 0)
 		log.Fatalln(err)
 	}
 
-	msgHandler.SendRetrievalResponse(true, "Ready to send", uint64(info.Size()))
+	if err := msgHandler.SendRetrievalResponse(true, "Ready to send", uint64(info.Size())); err != nil {
+		msgHandler.SendResponse(false, err.Error())
+		return
+	}
 
-	file, _ := os.Open(request.FileName)
-	md5 := md5.New()
-	w := io.MultiWriter(msgHandler, md5)
-	io.CopyN(w, file, info.Size()) // Checksum and transfer file at same time
-	file.Close()
-
-	checksum := md5.Sum(nil)
-	msgHandler.SendChecksumVerification(checksum)
+	log.Println("Sending checksum")
+	checksum := util.GetChecksumWithSend(msgHandler, request.FileName)
+	if err := msgHandler.SendChecksumVerification(checksum); err != nil {
+		return
+	}
+	log.Println("Finished sending checksum")
 }
 
 func handleClient(msgHandler *messages.MessageHandler) {
@@ -94,7 +115,6 @@ func main() {
 	listener, err := net.Listen("tcp", ":"+port)
 	if err != nil {
 		log.Fatalln(err.Error())
-		os.Exit(1)
 	}
 	defer listener.Close()
 
@@ -106,11 +126,11 @@ func main() {
 		log.Fatalln(err)
 	}
 
-	fmt.Println("Listening on port:", port)
-	fmt.Println("Download directory:", dir)
+	fmt.Println("Port:", port)
+	fmt.Println("Directory:", dir)
 	for {
 		if conn, err := listener.Accept(); err == nil {
-			log.Println("Accepted connection", conn.RemoteAddr())
+			log.Println("Connection:", conn.RemoteAddr())
 			handler := messages.NewMessageHandler(conn)
 			go handleClient(handler)
 		}

@@ -1,11 +1,9 @@
 package main
 
 import (
-	"crypto/md5"
 	"file-transfer/messages"
 	"file-transfer/util"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"os"
@@ -13,66 +11,69 @@ import (
 )
 
 func put(msgHandler *messages.MessageHandler, fileName string) int {
-	fmt.Println("PUT", fileName)
-
-	// Get file size and make sure it exists
+	log.Println("Starting action: Put", fileName)
 	info, err := os.Stat(fileName)
 	if err != nil {
-		log.Fatalln(err)
+		return 1
 	}
 
-	// Tell the server we want to store this file
-	msgHandler.SendStorageRequest(fileName, uint64(info.Size()))
+	if info.IsDir() {
+		return 1
+	}
+
+	if sendReq := msgHandler.SendStorageRequest(fileName, uint64(info.Size())); sendReq != nil {
+		return 1
+	}
+
 	if ok, _ := msgHandler.ReceiveResponse(); !ok {
 		return 1
 	}
 
-	file, _ := os.Open(fileName)
-	md5 := md5.New()
-	w := io.MultiWriter(msgHandler, md5)
-	io.CopyN(w, file, info.Size()) // Checksum and transfer file at same time
-	file.Close()
-
-	checksum := md5.Sum(nil)
-	msgHandler.SendChecksumVerification(checksum)
-	if ok, _ := msgHandler.ReceiveResponse(); !ok {
+	checksum := util.GetChecksumWithSend(msgHandler, fileName)
+	if checksum == nil {
 		return 1
 	}
 
-	fmt.Println("Storage complete!")
+	log.Println("Sending checksum")
+	if msgHandler.SendChecksumVerification(checksum) != nil {
+		return 1
+	}
+	log.Println("Finished sending checksum")
+	log.Println("Finishing action: Put", fileName)
 	return 0
 }
 
 func get(msgHandler *messages.MessageHandler, fileName string) int {
-	fmt.Println("GET", fileName)
+	fmt.Println("Starting action: Get", fileName)
 
-	file, err := os.OpenFile(fileName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
-	if err != nil {
-		log.Println(err)
+	if sendReq := msgHandler.SendRetrievalRequest(fileName); sendReq != nil {
 		return 1
 	}
 
-	msgHandler.SendRetrievalRequest(fileName)
-	ok, _, size := msgHandler.ReceiveRetrievalResponse()
+	ok, _, fileSize := msgHandler.ReceiveRetrievalResponse()
 	if !ok {
 		return 1
 	}
 
-	md5 := md5.New()
-	w := io.MultiWriter(file, md5)
-	io.CopyN(w, msgHandler, int64(size))
-	file.Close()
+	file, err := os.OpenFile(fileName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0666)
+	if err != nil {
+		return 1
+	}
+	defer file.Close()
 
-	clientCheck := md5.Sum(nil)
-	checkMsg, _ := msgHandler.Receive()
-	serverCheck := checkMsg.GetChecksum().Checksum
+	checksum := util.GetCheckSumWithReceive(msgHandler, file, fileSize)
 
-	if util.VerifyChecksum(serverCheck, clientCheck) {
-		log.Println("Successfully retrieved file.")
-	} else {
-		log.Println("FAILED to retrieve file. Invalid checksum.")
+	serverCheck, _ := msgHandler.Receive()
+	serverChecksum := serverCheck.GetChecksum().Checksum
+	if serverChecksum == nil {
+		return 1
 	}
 
+	if !util.VerifyChecksum(serverChecksum, checksum) {
+		os.Remove(fileName)
+		return 1
+	}
+	fmt.Println("Finishing action: Get", fileName)
 	return 0
 }
 
@@ -86,31 +87,27 @@ func main() {
 	conn, err := net.Dial("tcp", host)
 	if err != nil {
 		log.Fatalln(err.Error())
-		return
 	}
 	msgHandler := messages.NewMessageHandler(conn)
 	defer conn.Close()
 
-	action := strings.ToLower(os.Args[2])
-	if action != "put" && action != "get" {
-		log.Fatalln("Invalid action", action)
+	action := os.Args[2]
+
+	if !strings.EqualFold(action, "put") && !strings.EqualFold(action, "get") {
+		log.Fatalln("Action must be 'put' or 'get'")
 	}
 
-	fileName := os.Args[3]
-
+	file := os.Args[3]
 	dir := "."
 	if len(os.Args) >= 5 {
 		dir = os.Args[4]
 	}
-	openDir, err := os.Open(dir)
-	if err != nil {
+	if err := os.Chdir(dir); err != nil {
 		log.Fatalln(err)
 	}
-	openDir.Close()
 
 	if action == "put" {
-		os.Exit(put(msgHandler, fileName))
-	} else if action == "get" {
-		os.Exit(get(msgHandler, fileName))
+		os.Exit(put(msgHandler, file))
 	}
+	os.Exit(get(msgHandler, file))
 }
