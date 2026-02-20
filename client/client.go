@@ -1,7 +1,7 @@
 package main
 
 import (
-	"crypto/md5"
+	"crypto/sha256"
 	"file-transfer/messages"
 	"file-transfer/util"
 	"fmt"
@@ -27,14 +27,18 @@ func put(msgHandler *messages.MessageHandler, fileName string) int {
 		return 1
 	}
 
-	file, _ := os.Open(fileName)
-	md5 := md5.New()
-	w := io.MultiWriter(msgHandler, md5)
+	file, err := os.Open(fileName)
+	if err != nil {
+		log.Fatalln(err)
+	}
+	hash := sha256.New()
+	w := io.MultiWriter(msgHandler, hash)
 	io.CopyN(w, file, info.Size()) // Checksum and transfer file at same time
 	file.Close()
 
-	checksum := md5.Sum(nil)
+	checksum := hash.Sum(nil)
 	msgHandler.SendChecksumVerification(checksum)
+
 	if ok, _ := msgHandler.ReceiveResponse(); !ok {
 		return 1
 	}
@@ -46,24 +50,24 @@ func put(msgHandler *messages.MessageHandler, fileName string) int {
 func get(msgHandler *messages.MessageHandler, fileName string) int {
 	fmt.Println("GET", fileName)
 
-	file, err := os.OpenFile(fileName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
-	if err != nil {
-		log.Println(err)
-		return 1
-	}
-
 	msgHandler.SendRetrievalRequest(fileName)
 	ok, _, size := msgHandler.ReceiveRetrievalResponse()
 	if !ok {
 		return 1
 	}
 
-	md5 := md5.New()
-	w := io.MultiWriter(file, md5)
+	file, err := os.OpenFile(fileName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
+	if err != nil {
+		log.Println(err)
+		return 1
+	}
+
+	hash := sha256.New()
+	w := io.MultiWriter(file, hash)
 	io.CopyN(w, msgHandler, int64(size))
 	file.Close()
 
-	clientCheck := md5.Sum(nil)
+	clientCheck := hash.Sum(nil)
 	checkMsg, _ := msgHandler.Receive()
 	serverCheck := checkMsg.GetChecksum().Checksum
 
@@ -71,6 +75,9 @@ func get(msgHandler *messages.MessageHandler, fileName string) int {
 		log.Println("Successfully retrieved file.")
 	} else {
 		log.Println("FAILED to retrieve file. Invalid checksum.")
+		if err := os.Remove(fileName); err != nil {
+			log.Printf("Failed to delete corrupted file %s: %v", fileName, err)
+		}
 	}
 
 	return 0
@@ -108,9 +115,11 @@ func main() {
 	}
 	openDir.Close()
 
-	if action == "put" {
+	switch action {
+	case "put":
 		os.Exit(put(msgHandler, fileName))
-	} else if action == "get" {
+	case "get":
 		os.Exit(get(msgHandler, fileName))
+
 	}
 }

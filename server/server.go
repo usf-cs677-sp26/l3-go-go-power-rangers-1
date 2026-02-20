@@ -1,7 +1,7 @@
 package main
 
 import (
-	"crypto/md5"
+	"crypto/sha256"
 	"file-transfer/messages"
 	"file-transfer/util"
 	"fmt"
@@ -9,10 +9,25 @@ import (
 	"log"
 	"net"
 	"os"
+	"syscall"
 )
 
 func handleStorage(msgHandler *messages.MessageHandler, request *messages.StorageRequest) {
 	log.Println("Attempting to store", request.FileName)
+
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(".", &fs); err != nil {
+		msgHandler.SendResponse(false, "Failed to check free space")
+		msgHandler.Close()
+		return
+	}
+	freeBytes := fs.Bavail * uint64(fs.Bsize)
+	if freeBytes < request.Size {
+		msgHandler.SendResponse(false, "Insufficient disk space")
+		msgHandler.Close()
+		return
+	}
+
 	file, err := os.OpenFile(request.FileName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0666)
 	if err != nil {
 		msgHandler.SendResponse(false, err.Error())
@@ -21,21 +36,28 @@ func handleStorage(msgHandler *messages.MessageHandler, request *messages.Storag
 	}
 
 	msgHandler.SendResponse(true, "Ready for data")
-	md5 := md5.New()
-	w := io.MultiWriter(file, md5)
+	hash := sha256.New()
+	w := io.MultiWriter(file, hash)
 	io.CopyN(w, msgHandler, int64(request.Size)) /* Write and checksum as we go */
 	file.Close()
 
-	serverCheck := md5.Sum(nil)
+	serverCheck := hash.Sum(nil)
 
 	clientCheckMsg, _ := msgHandler.Receive()
 	clientCheck := clientCheckMsg.GetChecksum().Checksum
 
 	if util.VerifyChecksum(serverCheck, clientCheck) {
 		log.Println("Successfully stored file.")
+		msgHandler.SendResponse(true, "Storage complete")
 	} else {
 		log.Println("FAILED to store file. Invalid checksum.")
+		if err := os.Remove(request.FileName); err != nil {
+			log.Printf("Failed to delete corrupted file %s: %v", request.FileName, err)
+		}
+		msgHandler.SendResponse(false, "Checksum mismatch")
 	}
+
+	msgHandler.Close()
 }
 
 func handleRetrieval(msgHandler *messages.MessageHandler, request *messages.RetrievalRequest) {
@@ -44,19 +66,27 @@ func handleRetrieval(msgHandler *messages.MessageHandler, request *messages.Retr
 	// Get file size and make sure it exists
 	info, err := os.Stat(request.FileName)
 	if err != nil {
-		log.Fatalln(err)
+		msgHandler.SendRetrievalResponse(false, err.Error(), 0)
+		msgHandler.Close()
+		return
 	}
 
 	msgHandler.SendRetrievalResponse(true, "Ready to send", uint64(info.Size()))
 
-	file, _ := os.Open(request.FileName)
-	md5 := md5.New()
-	w := io.MultiWriter(msgHandler, md5)
+	file, err := os.Open(request.FileName)
+	if err != nil {
+		msgHandler.SendRetrievalResponse(false, err.Error(), 0)
+		msgHandler.Close()
+		return
+	}
+	hash := sha256.New()
+	w := io.MultiWriter(msgHandler, hash)
 	io.CopyN(w, file, info.Size()) // Checksum and transfer file at same time
 	file.Close()
 
-	checksum := md5.Sum(nil)
+	checksum := hash.Sum(nil)
 	msgHandler.SendChecksumVerification(checksum)
+	msgHandler.Close()
 }
 
 func handleClient(msgHandler *messages.MessageHandler) {
@@ -71,10 +101,10 @@ func handleClient(msgHandler *messages.MessageHandler) {
 		switch msg := wrapper.Msg.(type) {
 		case *messages.Wrapper_StorageReq:
 			handleStorage(msgHandler, msg.StorageReq)
-			continue
+			return
 		case *messages.Wrapper_RetrievalReq:
 			handleRetrieval(msgHandler, msg.RetrievalReq)
-			continue
+			return
 		case nil:
 			log.Println("Received an empty message, terminating client")
 			return

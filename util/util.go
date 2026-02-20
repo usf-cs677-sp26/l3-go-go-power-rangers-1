@@ -2,6 +2,7 @@ package util
 
 import (
 	"log"
+	"os"
 	"reflect"
 )
 
@@ -15,4 +16,15 @@ func VerifyChecksum(serverCheck []byte, clientCheck []byte) bool {
 		log.Println("Checksums DO NOT match")
 		return false
 	}
+}
+
+func FileExists(path string) bool {
+	_, err := os.Stat(path)
+	if err == nil {
+		return true
+	}
+	if os.IsNotExist(err) {
+		return false
+	}
+	return true
 }
