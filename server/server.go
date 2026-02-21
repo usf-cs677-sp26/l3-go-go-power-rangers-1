@@ -34,6 +34,7 @@ func handleStorage(msgHandler *messages.MessageHandler, request *messages.Storag
 
 	file, err := os.OpenFile(request.FileName, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0666)
 	if err != nil {
+		log.Println(err.Error())
 		msgHandler.SendResponse(false, err.Error())
 		return
 	}
@@ -54,8 +55,10 @@ func handleStorage(msgHandler *messages.MessageHandler, request *messages.Storag
 
 	if util.VerifyChecksum(checksum, clientChecksum) {
 		log.Println("Successfully stored file.")
+		msgHandler.SendResponse(true, "Successfully stored "+request.FileName)
 	} else {
-		log.Println("Failed to store file. Invalid checksum.")
+		log.Println("Failed to store", request.FileName, "due to invalid checksum")
+		msgHandler.SendResponse(false, "Invalid checksum. Failed to store "+request.FileName)
 		os.Remove(request.FileName)
 	}
 }
@@ -101,7 +104,7 @@ func handleClient(msgHandler *messages.MessageHandler) {
 			start := time.Now()
 			handleRetrieval(msgHandler, msg.RetrievalReq)
 			end := time.Now()
-			fmt.Println("Completed receiving file in", end.Sub(start).String())
+			fmt.Println("Completed retrieving file in", end.Sub(start).String())
 			continue
 		case nil:
 			log.Println("Received an empty message, terminating client")
