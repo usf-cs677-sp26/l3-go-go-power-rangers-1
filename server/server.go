@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"syscall"
+	"time"
 )
 
 func handleStorage(msgHandler *messages.MessageHandler, request *messages.StorageRequest) {
@@ -91,10 +92,16 @@ func handleClient(msgHandler *messages.MessageHandler) {
 
 		switch msg := wrapper.Msg.(type) {
 		case *messages.Wrapper_StorageReq:
+			start := time.Now()
 			handleStorage(msgHandler, msg.StorageReq)
+			end := time.Now()
+			fmt.Println("Completed storing file in", end.Sub(start).String())
 			continue
 		case *messages.Wrapper_RetrievalReq:
+			start := time.Now()
 			handleRetrieval(msgHandler, msg.RetrievalReq)
+			end := time.Now()
+			fmt.Println("Completed receiving file in", end.Sub(start).String())
 			continue
 		case nil:
 			log.Println("Received an empty message, terminating client")

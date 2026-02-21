@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"time"
 )
 
 func put(msgHandler *messages.MessageHandler, fileName string) int {
@@ -106,8 +107,17 @@ func main() {
 		log.Fatalln(err)
 	}
 
+	start := time.Now()
+
+	var status int
 	if action == "put" {
-		os.Exit(put(msgHandler, file))
+		status = put(msgHandler, file)
+	} else {
+		status = get(msgHandler, file)
 	}
-	os.Exit(get(msgHandler, file))
+
+	end := time.Now()
+	fmt.Println("Completed action", action, "in", end.Sub(start).String())
+
+	os.Exit(status)
 }
